@@ -444,6 +444,7 @@ fn device_profile(mpv_raw: *mut jfn_mpv::sys::mpv_handle) -> String {
 
 /// Consumes the browser bootstrap and returns its initialized session.
 fn initialize_cef(
+    rt: &tokio::runtime::Handle,
     runtime: BrowserCef,
     platform: &jfn_platform_abi::PlatformRuntime,
     opts: &StartupOptions,
@@ -453,6 +454,7 @@ fn initialize_cef(
     let started = std::time::Instant::now();
     let runtime = runtime.initialize(
         platform,
+        rt,
         jfn_cef::InitOptions {
             log_severity: cef_severity_for_cef_filter(),
             remote_debugging_port: opts.remote_debugging_port,
@@ -1072,10 +1074,6 @@ pub fn jfn_app_main() -> c_int {
         }
     };
 
-    crate::platform_install::install_from_cli(&cli);
-
-    let _ = crate::window_geometry::controller();
-
     // The process's one shared runtime: its handle reaches every component
     // through signatures. The main thread is never one of its workers.
     let runtime = match tokio::runtime::Runtime::new() {
@@ -1085,6 +1083,10 @@ pub fn jfn_app_main() -> c_int {
             return EXIT_FAILURE;
         }
     };
+
+    crate::platform_install::install_from_cli(&cli, runtime.handle());
+
+    let _ = crate::window_geometry::controller();
 
     crate::manager::prepare_shutdown();
     plat().install_shutdown_handler(runtime.handle(), jfn_playback::jfn_shutdown_initiate);
@@ -1274,7 +1276,7 @@ fn run_app(
     // allows it, it runs while the core thread builds the VO and its GPU
     // context instead of after.
     let deferred = if plat().cef_init_precedes_mpv_window() {
-        match initialize_cef(runtime, platform, &opts) {
+        match initialize_cef(rt, runtime, platform, &opts) {
             Ok(cef) => {
                 resources.services.cef = Some(cef);
                 None
@@ -1509,7 +1511,7 @@ fn run_with_cef(
     crate::tls_roots::install();
     if let Some(runtime) = deferred {
         let platform = &resources.native.get().platform;
-        match initialize_cef(runtime, platform, opts) {
+        match initialize_cef(rt, runtime, platform, opts) {
             Ok(cef) => resources.services.cef = Some(cef),
             Err(error) => {
                 tracing::error!(target: "Main", "{error}");
