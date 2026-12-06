@@ -606,8 +606,6 @@ impl MpvRuntime {
         if !self.disarm() {
             return Ok(());
         }
-        // On rejection the returned work retains termination authority; it may
-        // be retried before the retained PostWindowCleanup is completed.
         plat()
             .run_blocking(Box::pin(async {
                 jfn_mpv::boot::jfn_mpv_handle_terminate();
@@ -615,11 +613,7 @@ impl MpvRuntime {
             .await
     }
     /// The end of the cleanup that owns the runtime: `cleaned` is how that
-    /// cleanup ended, under [`caught`]. One that unwound has not necessarily
-    /// reached the termination, so it is awaited here before the panic goes
-    /// on. One that returned with the runtime still armed never polled the
-    /// termination because the platform was busy: the runtime is retained
-    /// whole, as the termination that owned it was.
+    /// cleanup ended, under [`caught`].
     async fn leave<T>(mut self, cleaned: std::thread::Result<T>) -> T {
         match cleaned {
             Ok(value) => {
@@ -647,10 +641,6 @@ impl MpvRuntime {
         true
     }
 }
-/// Not the teardown: the termination waits, and [`MpvRuntime::leave`] awaits
-/// it on every path out of the cleanup that owns the runtime. A runtime that
-/// reaches Drop armed missed that scope; its handle stays, with its feeders
-/// stopped.
 impl Drop for MpvRuntime {
     fn drop(&mut self) {
         if self.disarm() {
@@ -667,13 +657,11 @@ struct PreparedNative {
 struct MpvNative {
     prepared: jfn_platform_abi::PreparedPlatform,
     mpv: MpvRuntime,
-    /// The process's GPU device, opened before the mpv host was prepared.
     gpu: Arc<jfn_gpu_paint::Surfaces>,
 }
 struct InitializedNative {
     platform: jfn_platform_abi::PlatformRuntime,
     mpv: MpvRuntime,
-    /// The process's GPU device, which the platform was initialized with.
     gpu: Arc<jfn_gpu_paint::Surfaces>,
 }
 trait NativePhase {
@@ -801,9 +789,6 @@ impl<P: NativePhase> NativeOwner<P> {
         }
     }
 }
-/// Not the teardown: that waits, and [`StartupResources::leave`] awaits it on
-/// every path out of the scope that owns the phase. A phase that reaches Drop
-/// missed that scope and is dropped as its owners leave it, not cleaned up.
 impl<P: NativePhase> Drop for NativeOwner<P> {
     fn drop(&mut self) {
         if self.0.is_some() {
@@ -819,7 +804,6 @@ struct StartupResources<P: NativePhase> {
     native: NativeOwner<P>,
 }
 impl StartupResources<PreparedNative> {
-    /// The next phase's resources; what stays behind has nothing to tear down.
     fn with_mpv(
         &mut self,
         mpv: MpvRuntime,
@@ -833,8 +817,7 @@ impl StartupResources<PreparedNative> {
     }
 }
 impl StartupResources<MpvNative> {
-    /// The next phase's resources; what stays behind then has nothing to tear
-    /// down. A failure leaves this phase in place for the scope that owns it.
+    /// A failure leaves this phase in place for the scope that owns it.
     async fn initialize(
         &mut self,
         rt: &tokio::runtime::Handle,
@@ -884,8 +867,6 @@ impl Services {
         }
         let mut stopped = None;
         let drained = caught(self.drain(&mut stopped)).await;
-        // The coordinator's shutdown waits, and runs on every path out of the
-        // drain: one that unwound before it stopped playback stops it here.
         let stopped = stopped.or_else(|| self.playback.take().map(PlaybackCoordination::stop));
         if let Some(playback) = stopped {
             playback.shutdown().await;
@@ -930,9 +911,6 @@ impl Services {
         failures
     }
 }
-/// Not the teardown: that waits, and [`StartupResources::leave`] awaits it on
-/// every path out of the scope that owns the services. Services that reach
-/// Drop missed that scope and are dropped one by one, not cleaned up.
 impl Drop for Services {
     fn drop(&mut self) {
         if !self.cleaned {
@@ -942,8 +920,6 @@ impl Drop for Services {
 }
 impl<P: NativePhase> StartupResources<P> {
     async fn cleanup(&mut self) -> Result<(), CleanupErrors> {
-        // The native teardown follows the services' on every path, one that
-        // unwinds out of the services included.
         let services = caught(self.services.cleanup()).await;
         let native = self.native.cleanup().await;
         let services = match services {
@@ -962,10 +938,7 @@ impl<P: NativePhase> StartupResources<P> {
     }
 
     /// The end of the scope that owns these resources: `outcome` is how the
-    /// scope's body ended, under [`caught`]. The teardown waits, so the owner
-    /// going out of scope is this await rather than a Drop: it runs on every
-    /// path out of the body, a panic included, and the panic goes on from
-    /// here.
+    /// scope's body ended, under [`caught`].
     async fn leave<T>(&mut self, outcome: std::thread::Result<T>) -> T {
         if let Err(error) = self.cleanup().await {
             tracing::error!(target: "Main", "startup/runtime cleanup: {error}");
@@ -1639,8 +1612,7 @@ enum BootEvent {
     Ingest(jfn_playback::ingest_driver::IngestError),
 }
 
-/// Log messages reach tracing, the background-color reply applies the startup
-/// override, every other event reaches the ingest layer.
+/// Handles one mpv event during boot.
 async fn consume_boot_event(
     boot: &mut BackgroundCapture,
     event: jfn_mpv::api::WaitEvent,
