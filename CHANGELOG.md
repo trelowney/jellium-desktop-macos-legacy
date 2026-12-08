@@ -5,6 +5,15 @@ are published from the matching section below. Changes that come from the
 Windows build are listed in the
 [Jellium Desktop RTX changelog](https://github.com/trelowney/jellium-desktop-rtx/blob/main/CHANGELOG.md).
 
+## 2026-12-08
+
+### Changed
+- **Based on the latest upstream jellium-desktop (`998efae`), still on Chromium 150 for macOS 12.** What it brings on the Mac:
+  - **The window opens on the screen it was closed on.** With an external display, the app used to come back on the main one.
+  - **No more player errors after stopping a video.** Starting the next item after a stop logged "player cannot be null" errors, and an empty play queue logged a "queue invalid" warning; both are gone.
+  - Failures that were silently ignored inside the app are now written to the log.
+- The startup fixes for slow Macs stay in place: the player is still read off the main thread, and the app still waits up to a minute for a cold start.
+
 ## 2026-11-15
 
 ### Changed
