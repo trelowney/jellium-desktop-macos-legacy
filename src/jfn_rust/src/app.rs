@@ -126,7 +126,7 @@ fn init_logging(log_file: Option<&Path>, log_level: &str, version: &CefVersion) 
     }
 }
 
-fn log_mpv_versions() {
+async fn log_mpv_versions() {
     off_main(|| {
         for prop in ["mpv-version", "ffmpeg-version"] {
             let pc = cs(prop);
@@ -140,7 +140,8 @@ fn log_mpv_versions() {
             };
             tracing::info!(target: "Main", "{prop} {s}");
         }
-    });
+    })
+    .await;
 }
 
 /// Runs synchronous mpv calls on a side thread while the main thread keeps
@@ -150,18 +151,18 @@ fn log_mpv_versions() {
 /// in `mpv_get_property` deadlocked with it and the first launch after a boot
 /// or an update froze. Elsewhere `run_blocking` runs `f` inline. `None` only
 /// if `f` panicked.
-fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+async fn off_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let out = slot.clone();
-    let work: Box<dyn FnOnce() + Send> = Box::new(move || {
+    let work: jfn_platform_abi::blocking::Work = Box::pin(async move {
         let value = f();
         if let Ok(mut guard) = out.lock() {
             *guard = Some(value);
         }
     });
-    if let Err(error) = plat().run_blocking(work) {
+    if let Err(error) = plat().run_blocking(work).await {
         tracing::warn!(target: "Main", "{error}; running on the main thread");
-        error.into_work()();
+        error.into_work().await;
     }
     slot.lock().ok().and_then(|mut guard| guard.take())
 }
@@ -411,12 +412,12 @@ async fn wait_for_vo_window(
     }
 }
 
-fn publish_device_profile(mpv_raw: *mut jfn_mpv::sys::mpv_handle) {
+async fn publish_device_profile(mpv_raw: *mut jfn_mpv::sys::mpv_handle) {
     // The pointer crosses to off_main's thread as an address; the handle
     // outlives this call.
     let mpv_addr = mpv_raw as usize;
     let Some(profile) =
-        off_main(move || device_profile(mpv_addr as *mut jfn_mpv::sys::mpv_handle))
+        off_main(move || device_profile(mpv_addr as *mut jfn_mpv::sys::mpv_handle)).await
     else {
         return;
     };
@@ -1614,7 +1615,7 @@ async fn start_initialized(
             }
         }
     }
-    log_mpv_versions();
+    log_mpv_versions().await;
     run_with_cef(rt, boot, deferred, resources, opts, instance).await
 }
 
@@ -1811,7 +1812,7 @@ async fn run_with_cef(
     if jfn_config::titlebar_theme_color() {
         plat().set_theme_color(0x101010);
     }
-    publish_device_profile(mpv_raw);
+    publish_device_profile(mpv_raw).await;
     #[cfg(target_os = "macos")]
     crate::tls_roots::install();
     if let Some(runtime) = deferred {
