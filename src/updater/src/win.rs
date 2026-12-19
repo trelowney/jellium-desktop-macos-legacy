@@ -237,8 +237,7 @@ fn download(url: &str, tmp: &Path, shared: &Shared) -> Result<(), String> {
 /// Sanity-check the archive before we overwrite anything with it.
 fn verify_zip(tmp: &Path) -> Result<(), String> {
     let file = std::fs::File::open(tmp).map_err(|e| format!("Could not open the archive: {e}"))?;
-    let mut zip =
-        zip::ZipArchive::new(file).map_err(|e| format!("Invalid update archive: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid update archive: {e}"))?;
     if zip.by_name("jellium-desktop.exe").is_err() {
         return Err("The archive does not contain the app (jellium-desktop.exe).".into());
     }
@@ -249,8 +248,7 @@ fn verify_zip(tmp: &Path) -> Result<(), String> {
 /// processes can briefly keep DLLs locked right after the app exits.
 fn extract_over(tmp: &Path, dir: &Path) -> Result<(), String> {
     let file = std::fs::File::open(tmp).map_err(|e| format!("Could not open the archive: {e}"))?;
-    let mut zip =
-        zip::ZipArchive::new(file).map_err(|e| format!("Invalid update archive: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid update archive: {e}"))?;
 
     for i in 0..zip.len() {
         let mut entry = zip
@@ -307,8 +305,12 @@ fn write_with_retry(out: &Path, data: &[u8]) -> Result<(), String> {
             out.with_file_name(name)
         };
         let _ = std::fs::remove_file(&aside);
-        std::fs::rename(out, &aside)
-            .map_err(|e| format!("Could not move the locked file {} aside: {e}", out.display()))?;
+        std::fs::rename(out, &aside).map_err(|e| {
+            format!(
+                "Could not move the locked file {} aside: {e}",
+                out.display()
+            )
+        })?;
     }
     let mut file = std::fs::File::create(out)
         .map_err(|e| format!("Could not create {}: {e}", out.display()))?;

@@ -8,53 +8,66 @@
 //! that file is ready, and if reading the keychain fails, macOS's own bundle of
 //! public roots at `/etc/ssl/cert.pem` is used.
 
-use std::ffi::CString;
 use std::path::Path;
+use std::sync::{Arc, Weak};
 
 use base64::Engine;
+use jfn_mpv::Handle;
 
 const SYSTEM_BUNDLE: &str = "/etc/ssl/cert.pem";
 const OPTION: &str = "tls-ca-file";
 
 /// Everything runs on a side thread: reading an mpv property can block while
-/// mpv's VO still waits for the main thread at startup.
-pub(crate) fn install() {
+/// mpv's VO still waits for the main thread at startup. The thread holds mpv
+/// only for the moment of each call, so it never delays quitting.
+pub fn install(mpv: &Arc<Handle>, directories: jfn_paths::Directories) {
+    let mpv = Arc::downgrade(mpv);
     let spawned = std::thread::Builder::new()
         .name("tls-roots".into())
-        .spawn(|| {
-            // A tls-ca-file set in the user's mpv.conf wins.
-            if !current().is_empty() {
-                tracing::info!(target: "Main", "TLS roots: keeping {OPTION} from mpv.conf");
-                return;
-            }
-            if Path::new(SYSTEM_BUNDLE).is_file() {
-                set(SYSTEM_BUNDLE);
-            }
-            let started = std::time::Instant::now();
-            let result = rustls_native_certs::load_native_certs();
-            for error in &result.errors {
+        .spawn(move || {
+            if let Err(error) = run(&mpv, &directories) {
                 tracing::warn!(target: "Main", "TLS roots: {error}");
             }
-            if result.certs.is_empty() {
-                tracing::warn!(target: "Main", "TLS roots: keychain gave no roots, using {SYSTEM_BUNDLE}");
-                return;
-            }
-            let path = jfn_paths::cache_dir().join("tls-roots.pem");
-            if let Err(error) = jfn_paths::write_atomic(&path, to_pem(&result.certs).as_bytes()) {
-                tracing::warn!(target: "Main", "TLS roots: writing {}: {error}", path.display());
-                return;
-            }
-            set(&path.to_string_lossy());
-            tracing::info!(
-                target: "Main",
-                "TLS roots: {} from the keychain in {} ms",
-                result.certs.len(),
-                started.elapsed().as_millis()
-            );
         });
     if let Err(error) = spawned {
         tracing::warn!(target: "Main", "TLS roots: {error}");
     }
+}
+
+fn run(
+    mpv: &Weak<Handle>,
+    directories: &jfn_paths::Directories,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A tls-ca-file set in the user's mpv.conf wins.
+    match current(mpv)? {
+        None => return Ok(()),
+        Some(path) if path.is_empty() => {}
+        Some(_) => {
+            tracing::info!(target: "Main", "TLS roots: keeping {OPTION} from mpv.conf");
+            return Ok(());
+        }
+    }
+    if Path::new(SYSTEM_BUNDLE).is_file() {
+        set(mpv, SYSTEM_BUNDLE)?;
+    }
+    let started = std::time::Instant::now();
+    let result = rustls_native_certs::load_native_certs();
+    for error in &result.errors {
+        tracing::warn!(target: "Main", "TLS roots: {error}");
+    }
+    if result.certs.is_empty() {
+        return Err(format!("keychain gave no roots, using {SYSTEM_BUNDLE}").into());
+    }
+    let path = directories.cache_dir()?.join("tls-roots.pem");
+    jfn_paths::write_atomic(&path, to_pem(&result.certs).as_bytes())?;
+    set(mpv, &path.to_string_lossy())?;
+    tracing::info!(
+        target: "Main",
+        "TLS roots: {} from the keychain in {} ms",
+        result.certs.len(),
+        started.elapsed().as_millis()
+    );
+    Ok(())
 }
 
 fn to_pem<C: AsRef<[u8]>>(certs: &[C]) -> String {
@@ -72,22 +85,17 @@ fn to_pem<C: AsRef<[u8]>>(certs: &[C]) -> String {
     pem
 }
 
-fn current() -> String {
-    let name = CString::new(OPTION).unwrap_or_default();
-    let p = unsafe { jfn_mpv::api::jfn_mpv_get_property_string(name.as_ptr()) };
-    if p.is_null() {
-        return String::new();
-    }
-    let value = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
-    unsafe { jfn_mpv::api::jfn_mpv_free_string(p) };
-    value
+/// `Ok(None)` when the app is already quitting.
+fn current(mpv: &Weak<Handle>) -> Result<Option<String>, jfn_mpv::ReadError> {
+    mpv.upgrade()
+        .map(|mpv| mpv.get_property_string(OPTION))
+        .transpose()
 }
 
-fn set(path: &str) {
-    let (Ok(name), Ok(value)) = (CString::new(OPTION), CString::new(path)) else {
-        return;
-    };
-    unsafe { jfn_mpv::api::jfn_mpv_set_property_string_async(name.as_ptr(), value.as_ptr()) };
+fn set(mpv: &Weak<Handle>, path: &str) -> jfn_mpv::Result<()> {
+    mpv.upgrade().map_or(Ok(()), |mpv| {
+        mpv.set_property_string_async(jfn_mpv::FIRE_AND_FORGET_REPLY, OPTION, path)
+    })
 }
 
 #[cfg(test)]

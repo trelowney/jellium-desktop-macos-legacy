@@ -61,11 +61,23 @@ jobs:
         run: cargo update --manifest-path src/Cargo.toml -p cef --precise 150.2.1
 
       - name: Install build tools
+        env:
+          CREATE_DMG_VERSION: 1.3.0
+          CREATE_DMG_SHA256: c50d2bc97c3d6292642bac55f530d247eaf4bf65ee605f26b4caf339383e381c
         run: |
-          # Some are already on the runner, and brew warns about those.
-          for tool in meson ninja; do
-            command -v "$tool" >/dev/null || brew install "$tool"
-          done
+          tools="$RUNNER_TEMP/build-tools"
+          python3 -m venv "$tools"
+          "$tools/bin/pip" install --quiet --disable-pip-version-check \
+            --only-binary :all: --require-hashes -r dev/macos/build-tools.txt
+          curl -fsSL -o "$RUNNER_TEMP/create-dmg.tar.gz" \
+            "https://github.com/create-dmg/create-dmg/archive/refs/tags/v$CREATE_DMG_VERSION.tar.gz"
+          echo "$CREATE_DMG_SHA256  $RUNNER_TEMP/create-dmg.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/create-dmg.tar.gz" -C "$tools"
+          mkdir "$tools/path"
+          ln -s "$tools/bin/meson" "$tools/bin/ninja" "$tools/path/"
+          # create-dmg looks for its support files next to itself.
+          echo "$tools/path" >> "$GITHUB_PATH"
+          echo "$tools/create-dmg-$CREATE_DMG_VERSION" >> "$GITHUB_PATH"
 
       # /opt/local (MacPorts) and ~/jellyfin-deps (ffmpeg, libplacebo), built for
       # macOS 12 by the build-macos-libs workflow.
@@ -164,7 +176,6 @@ jobs:
 
       - name: Create DMG
         run: |
-          command -v create-dmg >/dev/null || brew install create-dmg
           APP_NAME="Jellium Desktop"
           VERSION="${{ steps.version.outputs.version }}"
           DMG_NAME="JelliumDesktop-${VERSION}-macos-12-x86_64.dmg"

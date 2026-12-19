@@ -5,6 +5,14 @@ are published from the matching section below. Changes that come from the
 Windows build are listed in the
 [Jellium Desktop RTX changelog](https://github.com/trelowney/jellium-desktop-rtx/blob/main/CHANGELOG.md).
 
+## 2026-12-19
+
+### Changed
+- **Based on the latest upstream jellium-desktop (`6332e92`), still on Chromium 150 for macOS 12.** Upstream itself stopped building for Intel Macs and macOS 12 in this version; this build continues to support them. What it brings on the Mac:
+  - Failures inside the app are collected in one place and written to the log with their cause, including those from before the log file is opened.
+- **A minor failure never closes the app.** Upstream now shuts the app down on many small failures. Here they are written to the log and playback goes on, for example when a media key fails, the page asks for a track that doesn't exist, or a single frame can't be drawn.
+- The startup fixes for slow Macs stay in place: the player is still read off the main thread. The time limits that could end a slow cold start are gone altogether.
+
 ## 2026-12-08
 
 ### Changed

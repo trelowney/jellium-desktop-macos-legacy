@@ -7,7 +7,16 @@
 
 /// Launch the update helper for `zip_url`, then begin app shutdown. Windows and
 /// macOS; a no-op elsewhere.
-pub(crate) fn apply_update(zip_url: &str, size: u64, version: &str) {
+pub fn apply_update(
+    zip_url: &str,
+    size: u64,
+    version: &str,
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos")),
+        expect(unused_variables, reason = "nothing to update elsewhere")
+    )]
+    playback: &jfn_playback::CoordinatorHandle,
+) {
     #[cfg(target_os = "windows")]
     {
         match spawn_updater(zip_url, size, version) {
@@ -51,7 +60,7 @@ pub(crate) fn apply_update(zip_url: &str, size: u64, version: &str) {
                 // Best-effort graceful flush (settings save worker). Safe even
                 // if it blocks or hangs — the watchdog above already owns our
                 // death.
-                jfn_playback::shutdown::jfn_shutdown_initiate();
+                playback.shutdown().request();
             }
             Err(e) => {
                 jfn_logging::log(
@@ -67,13 +76,13 @@ pub(crate) fn apply_update(zip_url: &str, size: u64, version: &str) {
     {
         // `zip_url` is the release DMG here. Download and copy happen while we
         // keep running and show progress; we only quit for the final swap.
-        if let Err(e) = start_macos_update(zip_url, size, version) {
+        if let Err(e) = start_macos_update(zip_url, size, version, playback) {
             jfn_logging::log(
                 jfn_logging::Category::Cef,
                 jfn_logging::Level::Warn,
                 &format!("Update: could not start the update: {e}"),
             );
-            report_progress("error", 0, 0);
+            report_progress(playback, "error", 0, 0);
         }
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -90,8 +99,8 @@ pub(crate) fn apply_update(zip_url: &str, size: u64, version: &str) {
 /// Tell the page's update dialog how far we are: `phase` is "download"
 /// (`done` of `total` bytes), "install", "restart" or "error".
 #[cfg(target_os = "macos")]
-fn report_progress(phase: &str, done: u64, total: u64) {
-    jfn_playback::exec_js::jfn_playback_exec_web_js(&format!(
+fn report_progress(playback: &jfn_playback::CoordinatorHandle, phase: &str, done: u64, total: u64) {
+    playback.push_script(&format!(
         "window.__jfnUpdateProgress && window.__jfnUpdateProgress('{phase}', {done}, {total});"
     ));
 }
@@ -101,7 +110,12 @@ fn report_progress(phase: &str, done: u64, total: u64) {
 /// then `finish` (swap + relaunch), detached into its own process group so it
 /// outlives us, right before we quit.
 #[cfg(target_os = "macos")]
-fn start_macos_update(dmg_url: &str, size: u64, version: &str) -> std::io::Result<()> {
+fn start_macos_update(
+    dmg_url: &str,
+    size: u64,
+    version: &str,
+    playback: &jfn_playback::CoordinatorHandle,
+) -> std::io::Result<()> {
     use std::io::Error;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -175,6 +189,7 @@ fn start_macos_update(dmg_url: &str, size: u64, version: &str) -> std::io::Resul
     .spawn()
     .inspect_err(|_| RUNNING.store(false, Ordering::SeqCst))?;
 
+    let playback = playback.clone();
     std::thread::spawn(move || {
         let dmg = work.join("update.dmg");
         // The script deletes the DMG once copied, so remember we got past it.
@@ -188,9 +203,9 @@ fn start_macos_update(dmg_url: &str, size: u64, version: &str) -> std::io::Resul
             let got = std::fs::metadata(&dmg).map_or(0, |m| m.len());
             downloaded |= size > 0 && got >= size;
             if downloaded {
-                report_progress("install", 0, 0);
+                report_progress(&playback, "install", 0, 0);
             } else {
-                report_progress("download", got, size);
+                report_progress(&playback, "download", got, size);
             }
             std::thread::sleep(Duration::from_millis(250));
         };
@@ -201,10 +216,10 @@ fn start_macos_update(dmg_url: &str, size: u64, version: &str) -> std::io::Resul
                 "Update: download or copy failed; see ~/Library/Logs/Jellium Desktop/update.log",
             );
             RUNNING.store(false, Ordering::SeqCst);
-            report_progress("error", 0, 0);
+            report_progress(&playback, "error", 0, 0);
             return;
         }
-        report_progress("restart", 0, 0);
+        report_progress(&playback, "restart", 0, 0);
         let pid = std::process::id().to_string();
         match script(&[
             "finish".as_ref(),
@@ -223,7 +238,7 @@ fn start_macos_update(dmg_url: &str, size: u64, version: &str) -> std::io::Resul
                 );
                 // The script waits for us to exit (and kills us after 30 s if
                 // we don't), so a plain shutdown is enough.
-                jfn_playback::shutdown::jfn_shutdown_initiate();
+                playback.shutdown().request();
             }
             Err(e) => {
                 jfn_logging::log(
@@ -233,7 +248,7 @@ fn start_macos_update(dmg_url: &str, size: u64, version: &str) -> std::io::Resul
                 );
                 let _ = std::fs::remove_dir_all(app.with_extension("app.new"));
                 RUNNING.store(false, Ordering::SeqCst);
-                report_progress("error", 0, 0);
+                report_progress(&playback, "error", 0, 0);
             }
         }
     });

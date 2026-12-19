@@ -1,4 +1,4 @@
-//! Which video codecs this Mac can decode in hardware, asked of VideoToolbox.
+//! Which video codecs this Mac can decode in hardware, asked of `VideoToolbox`.
 
 /// `kCMVideoCodecType_*` four-character codes for the codecs that are worth
 /// asking about, keyed by their ffmpeg/mpv decoder name.
@@ -21,7 +21,7 @@ unsafe extern "C" {
     fn VTRegisterSupplementalVideoDecoderIfAvailable(codec_type: u32);
 }
 
-/// True when VideoToolbox has a hardware decoder for `codec`.
+/// True when `VideoToolbox` has a hardware decoder for `codec`.
 fn hardware_decodable(codec: &str) -> bool {
     let Some(ty) = codec_type(codec) else {
         return false;
@@ -34,23 +34,25 @@ fn hardware_decodable(codec: &str) -> bool {
     }
 }
 
-/// How long startup waits for VideoToolbox. On the first launch after a boot or
+/// How long startup waits for `VideoToolbox`. On the first launch after a boot or
 /// an update it can block for a long time, which froze the app at startup.
 const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The `codecs` this Mac decodes in hardware, asked on a helper thread so a
-/// slow VideoToolbox can't hold up startup. When it doesn't answer within
+/// slow `VideoToolbox` can't hold up startup. When it doesn't answer within
 /// [`QUERY_TIMEOUT`], none of them count as hardware-decodable: the server
 /// converts them for this session, which plays everywhere.
-pub(crate) fn hardware_decodable_codecs(codecs: &[&'static str]) -> Vec<&'static str> {
+pub fn hardware_decodable_codecs(codecs: &[&'static str]) -> Vec<&'static str> {
     let started = std::time::Instant::now();
     let (tx, rx) = std::sync::mpsc::channel();
     let codecs = codecs.to_vec();
     let spawned = std::thread::Builder::new()
         .name("vt-query".into())
         .spawn(move || {
-            let found: Vec<&'static str> =
-                codecs.into_iter().filter(|c| hardware_decodable(c)).collect();
+            let found: Vec<&'static str> = codecs
+                .into_iter()
+                .filter(|c| hardware_decodable(c))
+                .collect();
             let _ = tx.send(found);
         });
     if let Err(error) = spawned {
